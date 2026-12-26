@@ -111,6 +111,11 @@ h3{font:500 16px var(--fb);margin:0 0 6px}
 .del{flex:none;width:40px;height:40px;border:0;background:transparent;color:var(--mut);font-size:22px;border-radius:50%;opacity:.45}
 .row:hover .del,.row:focus-within .del,.del:focus{opacity:1}
 .tag{font-size:11px;padding:2px 8px;border-radius:9px;background:var(--bg);color:var(--mut);flex:none}
+@media(max-width:600px){.row:has(.full){flex-wrap:wrap}.row .n{flex-basis:76px}}
+@media(max-width:420px){.card{padding-inline:16px}.hero{padding:18px 16px}.row .t{flex-basis:100px;font-size:14px}.row .dt{flex-basis:120px}
+.wk{grid-template-columns:24px repeat(7,minmax(0,1fr)) 24px;gap:3px}.wk .nav{min-width:24px;font-size:20px}.wk b{font-size:15px}.wk small{font-size:11px}.wk button{border-radius:10px;padding:6px 0}
+.seg{gap:3px}.seg button{font-size:11px;padding:4px 0}
+.row .t{flex-basis:80px}.row input[type=time]::-webkit-calendar-picker-indicator{display:none}.sum b,.sum input{font-size:19px!important}.sum{gap:6px}.sum div{padding:10px 8px}}
 .full{flex:1 1 100%;padding:0 6px 8px;display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mut)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .add{border:1.5px dashed var(--line);background:transparent;color:var(--mut);border-radius:14px;min-height:44px;width:100%;margin-top:10px}
@@ -147,6 +152,7 @@ button.dot{width:28px;height:28px;margin:8px;box-shadow:inset 0 0 0 7px var(--ca
 .hc{aspect-ratio:1;border:0;border-radius:10px;background:var(--bg);min-height:30px;padding:0}
 .hc.on{background:var(--c)}.hc.td{box-shadow:inset 0 0 0 1.5px var(--mut)}
 .hg .ct{font-size:13px;color:var(--mut);text-align:right}
+@media(max-width:600px){.hg{grid-template-columns:repeat(7,minmax(0,1fr)) 36px;row-gap:4px}.hg>div:first-child{display:none}.hg .nm{grid-column:1/-1;margin-top:10px}.hc{min-height:0}}
 .big{font:400 44px/1 var(--fd)}
 .hm{display:grid;grid-template-rows:repeat(7,minmax(0,1fr));grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;margin-top:8px}
 .hm i{aspect-ratio:1;border-radius:4px;background:color-mix(in srgb,var(--acc) var(--p),var(--bg))}.hm i.fut{opacity:.3}
@@ -163,6 +169,7 @@ button.dot{width:28px;height:28px;margin:8px;box-shadow:inset 0 0 0 7px var(--ca
 .cd{border:0;background:var(--bg);border-radius:12px;min-height:84px;padding:6px;display:flex;flex-direction:column;align-items:stretch;gap:3px;text-align:left;overflow:hidden}
 .cd b{font:500 15px var(--fd)}.cd.out{opacity:.4}.cd.td b{color:var(--acc);text-decoration:underline}
 .cd.on{box-shadow:inset 0 0 0 2px var(--acc)}
+.chip.x{background:var(--acc2)}.xl{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.xl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chip{font-size:11px;line-height:1.3;padding:2px 5px;border-radius:6px;background:var(--acc);color:var(--on);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .more{font-size:11px;color:var(--mut)}
 @media(max-width:600px){.cd{min-height:56px;padding:4px}.chip{font-size:0;height:6px;padding:0;border-radius:3px}.more{font-size:10px}}
@@ -250,12 +257,13 @@ function norm(k,v){const d=DEF[k];if(v==null)return JSON.parse(JSON.stringify(d)
 let db=null,base='';const loaded={},pend=new Set(),tm={};let chain=Promise.resolve();
 for(const k of KEYS){try{const v=localStorage.getItem('ehq:'+k);if(v!=null){S[k]=norm(k,JSON.parse(v));pend.add(k)}}catch(e){}}
 const stEl=document.getElementById('st');
-function status(s){const m={saved:'Saved to your account',saving:'Saving…',local:'Saved on this device · back up in Make it yours',err:'Couldn’t save just now. It will retry on your next change.'}[s]||'';stEl.textContent=m}
+function status(s){const m={saved:'Saved to your account',saving:'Saving…',local:'Saved on this device · back up in Make it yours',err:'Couldn’t save just now. It will retry on your next change.',syncing:'Syncing…',synced:'Synced across your devices',offline:'Saved on this device. Will sync when online.'}[s]||'';stEl.textContent=m}
 function save(k){try{localStorage.setItem('ehq:'+k,JSON.stringify(S[k]))}catch(e){}
+ markDirty(k);
  if(!db){return}pend.add(k);if(!loaded[k])return;status('saving');clearTimeout(tm[k]);tm[k]=setTimeout(()=>flush(k),600)}
 function flush(k){pend.delete(k);const v=JSON.stringify(S[k]);chain=chain.then(()=>db.doc(base+k).set({v})).then(()=>{if(!pend.size)status('saved')},()=>{pend.add(k);status('err')})}
 async function initDb(){
- const c=window.claude;if(!c||!c.use){status('local');return}
+ const c=window.claude;if(!c||!c.use){status(sess?'syncing':'local');if(sess)sbSync();return}
  const timer=setTimeout(()=>{if(!db)status('local')},10000);
  try{
   const [d,u]=await Promise.all([c.use('db'),c.use('user')]);
@@ -328,11 +336,99 @@ const drop=`<svg viewBox="0 0 24 30" width="30" height="38"><path d="M12 1C12 1 
 const MOOD=['Awful','Low','Okay','Good','Great'],EN=['Drained','Low','Okay','Good','Charged'];
 const seg=(k,labels,v)=>`<div class="seg" role="group" aria-label="${k}">${labels.map((l,i)=>`<button class="${v===i+1?'on':''}" data-a="mood" data-k="${k}" data-v="${i+1}" aria-pressed="${v===i+1}">${l}</button>`).join('')}</div>`;
 const ML={b:'Breakfast',l:'Lunch',d:'Dinner',s:'Snacks'};
-function upcoming(n=6){const ev=S.events.filter(e=>e.date>=TODAY).map(e=>({date:e.date,t:e.t,x:e.x,k:fmtT(e.t)}));
+function upcoming(n=6){const ev=S.events.filter(e=>e.date>=TODAY).map(e=>({date:e.date,t:e.t,x:e.x,k:fmtT(e.t)})).concat(XEV.filter(e=>e.date>=TODAY).map(e=>({date:e.date,t:e.t,x:e.x,k:[fmtT(e.t),e.cal].filter(Boolean).join(' · ')})));
  const lim=addD(TODAY,7);const tk=[];S.projects.forEach(p=>p.tasks.forEach(t=>{if(!t.done&&t.due&&t.due<=lim)tk.push({date:t.due<TODAY?TODAY:t.due,t:'',x:t.x,k:(t.due<TODAY?'Overdue · ':'Due · ')+p.x})}));
  return ev.concat(tk).sort((a,b)=>(a.date+(a.t||'99')).localeCompare(b.date+(b.t||'99'))).slice(0,n)}
 const habOn=(h,s)=>!!(S.hlog[s]&&S.hlog[s][h.id]);
 function streak(h){let x=TODAY,n=0;if(!habOn(h,x))x=addD(x,-1);while(habOn(h,x)){n++;x=addD(x,-1)}return n}
+
+// linked calendars (Google, Outlook, any .ics link)
+let XEV=[],XST='';try{XEV=JSON.parse(localStorage.getItem('ehq-x')||'[]')}catch(e){}
+const cals=()=>S.settings.cals||(S.settings.cals=[]);
+const xOn=s=>XEV.filter(e=>e.date===s).sort((a,b)=>(a.t||'99').localeCompare(b.t||'99'));
+function icsDate(v){const m=String(v).match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})\d{0,2}(Z)?)?/);if(!m)return null;
+ if(!m[4])return{date:`${m[1]}-${m[2]}-${m[3]}`,t:''};
+ if(m[6]){const d=new Date(Date.UTC(+m[1],m[2]-1,+m[3],+m[4],+m[5]));return{date:ds(d),t:pad(d.getHours())+':'+pad(d.getMinutes())}}
+ return{date:`${m[1]}-${m[2]}-${m[3]}`,t:m[4]+':'+m[5]}}
+function icsParse(txt,name){
+ const from=addD(TODAY,-62),to=addD(TODAY,184),evs=[],moved={},out=[];let ev=null;
+ for(const line of txt.replace(/\r?\n[ \t]/g,'').split(/\r?\n/)){
+  if(line==='BEGIN:VEVENT'){ev={ex:[]};continue}
+  if(line==='END:VEVENT'){if(ev&&ev.s&&ev.st!=='CANCELLED')evs.push(ev);ev=null;continue}
+  if(!ev)continue;const i=line.indexOf(':');if(i<0)continue;
+  const k=line.slice(0,i).split(';')[0].toUpperCase(),v=line.slice(i+1);
+  if(k==='DTSTART')ev.s=icsDate(v);
+  else if(k==='SUMMARY')ev.x=v.replace(/\\n/gi,' ').replace(/\\([,;\\])/g,'$1');
+  else if(k==='RRULE')ev.r=Object.fromEntries(v.split(';').map(p=>p.split('=')));
+  else if(k==='EXDATE')v.split(',').forEach(d=>{d=icsDate(d);if(d)ev.ex.push(d.date)});
+  else if(k==='STATUS')ev.st=v;else if(k==='UID')ev.uid=v;
+  else if(k==='RECURRENCE-ID'){ev.rid=icsDate(v)}}
+ evs.forEach(e=>{if(e.rid)(moved[e.uid]=moved[e.uid]||[]).push(e.rid.date)});
+ const add=(d,e)=>{if(d>=from&&d<=to)out.push({date:d,t:e.s.t,x:e.x||'Busy',cal:name})};
+ const WD=['SU','MO','TU','WE','TH','FR','SA'];
+ for(const e of evs){const r=e.r,s=e.s.date;if(!r){add(s,e);continue}
+  const ex=new Set(e.ex.concat(moved[e.uid]||[])),iv=Math.max(1,+(r.INTERVAL||1)),cnt=r.COUNT?+r.COUNT:Infinity,un=r.UNTIL?(icsDate(r.UNTIL)||{}).date||'9999':'9999';
+  const by=r.BYDAY?r.BYDAY.split(','):null;let n=0,stop=false,g=0;
+  const emit=d=>{if(d<s)return;if(d>un||d>to||n>=cnt){stop=true;return}n++;if(!ex.has(d))add(d,e)};
+  const nth=(y,m,code)=>{const w=WD.indexOf(code.slice(-2)),o=parseInt(code)||1;const days=[];const dd=new Date(y,m,1);while(dd.getMonth()===m){if(dd.getDay()===w)days.push(ds(dd));dd.setDate(dd.getDate()+1)}return o>0?days[o-1]:days[days.length+o]};
+  const sd=pd(s);
+  if(r.FREQ==='DAILY'){for(let d=s;!stop&&g++<20000;d=addD(d,iv))emit(d)}
+  else if(r.FREQ==='WEEKLY'){const ws=addD(s,-sd.getDay()),list=(by||[WD[sd.getDay()]]).map(c=>WD.indexOf(c.slice(-2))).sort();
+   for(let w=ws;!stop&&g++<5000;w=addD(w,7*iv))for(const k of list){if(stop)break;emit(addD(w,k))}}
+  else if(r.FREQ==='MONTHLY'){for(let i=0;!stop&&g++<2000;i+=iv){const y=sd.getFullYear(),m=sd.getMonth()+i,f=new Date(y,m,1);
+    if(by)by.map(c=>nth(f.getFullYear(),f.getMonth(),c)).filter(Boolean).sort().forEach(d=>{if(!stop)emit(d)});
+    else{const d=new Date(f.getFullYear(),f.getMonth(),sd.getDate());if(d.getMonth()===f.getMonth())emit(ds(d))}}}
+  else if(r.FREQ==='YEARLY'){for(let i=0;!stop&&g++<300;i+=iv){const d=new Date(sd.getFullYear()+i,sd.getMonth(),sd.getDate());if(d.getMonth()===sd.getMonth())emit(ds(d))}}
+  else add(s,e)}
+ return out}
+const xCb={};window.__ehqFetch=(id,ok,txt)=>{const f=xCb[id];delete xCb[id];if(f)f(ok,txt)};
+function getText(url){return new Promise((res,rej)=>{
+ if(window.EHQ&&window.EHQ.fetchText){const id=uid();xCb[id]=(ok,t)=>ok?res(t):rej(new Error(t));window.EHQ.fetchText(url,id);return}
+ fetch(url).then(r=>r.ok?r.text():Promise.reject(new Error('HTTP '+r.status))).then(res,rej)})}
+async function syncCals(quiet){if(!cals().length){XEV=[];localStorage.removeItem('ehq-x');return}
+ XST='Updating…';if(ui.tab==='themes')render();let all=[],bad=[];
+ for(const c of cals()){try{const t=await getText(c.url.trim().replace(/^webcal:/i,'https:'));if(!/BEGIN:VCALENDAR/.test(t))throw 0;all=all.concat(icsParse(t,c.name||'Calendar'))}catch(e){bad.push(c.name||'a calendar')}}
+ if(all.length||!bad.length){XEV=all;try{localStorage.setItem('ehq-x',JSON.stringify(all))}catch(e){}}
+ XST=bad.length?('Couldn’t load '+bad.join(', ')+(inApp?'. Check the link.':'. Linked calendars load in the Android app.')):'Updated '+new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
+ render();if(!quiet&&!bad.length)toast('Calendars updated')}
+
+// cloud sync (Supabase): your entries are saved to your own private database and shared by all your devices
+const SB_URL='https://mkwqqaclkwqnoppwmgrp.supabase.co',SB_KEY='sb_publishable_4bF2r9gDYWQOhY46BVy-jw_ei-gsYgo';
+const lsGet=(k,d)=>{try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}};
+const lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let sess=lsGet('ehq-sb',null),stamps=lsGet('ehq-stamps',{}),dirty=new Set(lsGet('ehq-dirty',[])),SYNC='',sbT=null,sbBusy=false;
+const keepSync=()=>{lsSet('ehq-stamps',stamps);lsSet('ehq-dirty',[...dirty])};
+async function sbFetch(path,opt={},auth=true){
+ const h={apikey:SB_KEY,'Content-Type':'application/json',...(opt.headers||{})};
+ if(auth){const t=await sbToken();if(!t)throw new Error('Please sign in again');h.Authorization='Bearer '+t}
+ const r=await fetch(SB_URL+path,{...opt,headers:h});const txt=await r.text();let j=null;try{j=txt?JSON.parse(txt):null}catch(e){}
+ if(!r.ok){const e=new Error((j&&(j.error_description||j.msg||j.message||j.error))||('Error '+r.status));e.status=r.status;throw e}return j}
+function sbKeep(j){sess={at:j.access_token,rt:j.refresh_token,exp:Date.now()+(j.expires_in||3600)*1000,uid:j.user&&j.user.id||sess&&sess.uid,email:j.user&&j.user.email||sess&&sess.email};lsSet('ehq-sb',sess)}
+async function sbToken(){if(!sess)return null;if(Date.now()<sess.exp-60000)return sess.at;
+ try{sbKeep(await sbFetch('/auth/v1/token?grant_type=refresh_token',{method:'POST',body:JSON.stringify({refresh_token:sess.rt})},false));return sess.at}
+ catch(e){if(e.status>=400&&e.status<500){sess=null;localStorage.removeItem('ehq-sb');SYNC='You were signed out. Sign in again to keep syncing.';render()}return null}}
+function markDirty(k){if(!sess)return;stamps[k]=new Date().toISOString();dirty.add(k);keepSync();clearTimeout(sbT);sbT=setTimeout(sbSync,1500)}
+async function sbSync(){if(!sess||sbBusy)return;sbBusy=true;status('syncing');
+ try{const rows=await sbFetch('/rest/v1/ehq_data?select=key,value,updated_at');let changed=false;
+  if(!rows.length&&!lsGet('ehq-synced',false))KEYS.forEach(k=>{stamps[k]=new Date().toISOString();dirty.add(k)});
+  for(const r of rows){if(!KEYS.includes(r.key))continue;if(r.updated_at>(stamps[r.key]||'')){S[r.key]=norm(r.key,r.value);try{localStorage.setItem('ehq:'+r.key,JSON.stringify(S[r.key]))}catch(e){}stamps[r.key]=r.updated_at;dirty.delete(r.key);changed=true}}
+  if(dirty.size){const up=[...dirty].map(k=>({user_id:sess.uid,key:k,value:S[k],updated_at:stamps[k]}));
+   await sbFetch('/rest/v1/ehq_data',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(up)});up.forEach(u=>{if(stamps[u.key]===u.updated_at)dirty.delete(u.key)})}
+  keepSync();lsSet('ehq-synced',true);SYNC='Last synced '+new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});status('synced');
+  if(changed||ui.tab==='themes')render()}
+ catch(e){SYNC=navigator.onLine===false?'Offline. Your changes will sync when you’re back online.':'Couldn’t sync: '+e.message;status(navigator.onLine===false?'offline':'err');if(ui.tab==='themes')render()}
+ finally{sbBusy=false;if(dirty.size&&sess&&navigator.onLine!==false){clearTimeout(sbT);sbT=setTimeout(sbSync,15000)}}}
+async function sbAuth(up){const em=(document.getElementById('sbe').value||'').trim(),pw=document.getElementById('sbp').value||'';
+ if(!em||pw.length<6){toast('Enter your email and a password of 6+ characters');return}
+ SYNC=up?'Creating your account…':'Signing in…';render();
+ try{let j=await sbFetch(up?'/auth/v1/signup':'/auth/v1/token?grant_type=password',{method:'POST',body:JSON.stringify({email:em,password:pw})},false);
+  if(up&&!j.access_token){SYNC='Check your email to confirm your account, then come back and tap Sign in.';render();return}
+  if(!lsGet('ehq-presync',null)){const b={};KEYS.forEach(k=>b[k]=S[k]);lsSet('ehq-presync',b)}
+  stamps={};dirty=new Set();keepSync();localStorage.removeItem('ehq-synced');sbKeep(j);SYNC='Signed in. Syncing…';render();await sbSync();toast('Sync is on')}
+ catch(e){SYNC=(/invalid login/i.test(e.message)?'Wrong email or password.':e.message);render()}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sbSync()});
+addEventListener('online',()=>sbSync());
+setInterval(()=>{if(document.visibilityState==='visible')sbSync()},60000);
 
 // views
 const V={};
@@ -355,11 +451,11 @@ V.today=()=>{const s=ui.sel,d=day(s),p=prog(s),ws=wkStart(s);
 
 V.calendar=()=>{const[y,m]=ui.cmon.split('-').map(Number);const first=new Date(y,m-1,1);let x=wkStart(ds(first));const cells=[];
  do{for(let i=0;i<7;i++){cells.push(x);x=addD(x,1)}}while(pd(x).getMonth()===m-1);
- const evs=s=>S.events.filter(e=>e.date===s).sort((a,b)=>(a.t||'99').localeCompare(b.t||'99'));
- const dayEv=evs(ui.cday);
+ const evs=s=>S.events.filter(e=>e.date===s).concat(xOn(s)).sort((a,b)=>(a.t||'99').localeCompare(b.t||'99'));
+ const dayEv=S.events.filter(e=>e.date===ui.cday).sort((a,b)=>(a.t||'99').localeCompare(b.t||'99')),dayX=xOn(ui.cday);
  return`<h1 class="vt">Calendar</h1><div class="grid"><section class="card wide"><div class="mhead"><button data-a="cm" data-n="-1" aria-label="Previous month">‹</button><h2>${first.toLocaleDateString('en-US',{month:'long',year:'numeric'})}</h2><button data-a="cm" data-n="1" aria-label="Next month">›</button></div>
- <div class="cal">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<div class="hd">${d}</div>`).join('')}${cells.map(c=>{const e=evs(c);return`<button class="cd${pd(c).getMonth()!==m-1?' out':''}${c===TODAY?' td':''}${c===ui.cday?' on':''}" data-a="cday" data-d="${c}" aria-label="${fmtLong(c)}, ${e.length} events"><b>${pd(c).getDate()}</b>${e.slice(0,2).map(v=>`<span class="chip">${esc(v.x||'Event')}</span>`).join('')}${e.length>2?`<span class="more">+${e.length-2}</span>`:''}</button>`}).join('')}</div></section>
- <section class="card"><h2>${fmtLong(ui.cday)}</h2><ul>${dayEv.map(e=>row('events',e,{f:[['t','time','Time','t'],['x','text','Event','x']]})).join('')}</ul>${dayEv.length?'':'<p class="mut">No events yet.</p>'}<div class="two"><button class="add" data-a="addev">+ Add event</button><button class="add" data-a="plan">Plan this day</button></div></section>
+ <div class="cal">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>`<div class="hd">${d}</div>`).join('')}${cells.map(c=>{const e=evs(c);return`<button class="cd${pd(c).getMonth()!==m-1?' out':''}${c===TODAY?' td':''}${c===ui.cday?' on':''}" data-a="cday" data-d="${c}" aria-label="${fmtLong(c)}, ${e.length} events"><b>${pd(c).getDate()}</b>${e.slice(0,2).map(v=>`<span class="chip${v.cal?' x':''}">${esc(v.x||'Event')}</span>`).join('')}${e.length>2?`<span class="more">+${e.length-2}</span>`:''}</button>`}).join('')}</div></section>
+ <section class="card"><h2>${fmtLong(ui.cday)}</h2><ul>${dayEv.map(e=>row('events',e,{f:[['t','time','Time','t'],['x','text','Event','x']]})).join('')}</ul>${dayX.length?`<ul class="up">${dayX.map(v=>`<li><span class="d">${esc(fmtT(v.t)||'All day')}</span><span>${esc(v.x)}</span><span class="mut">${esc(v.cal)}</span></li>`).join('')}</ul>`:''}${dayEv.length||dayX.length?'':'<p class="mut">No events yet.</p>'}<div class="two"><button class="add" data-a="addev">+ Add event</button><button class="add" data-a="plan">Plan this day</button></div></section>
  <section class="card"><h2>Next up</h2>${(()=>{const u=upcoming(8);return u.length?`<ul class="up">${u.map(v=>`<li><span class="d">${short(v.date)}</span><span>${esc(v.x)}</span><span class="mut">${esc(v.k)}</span></li>`).join('')}</ul>`:'<p class="mut">Nothing coming up.</p>'})()}</section></div>`};
 
 V.habits=()=>{const ws=wkStart(ui.sel),dts=[0,1,2,3,4,5,6].map(i=>addD(ws,i));
@@ -412,6 +508,11 @@ V.notes=()=>{const q=ui.q.toLowerCase();const list=S.notes.filter(n=>((n.title||
 
 V.themes=()=>`<h1 class="vt">Make it yours</h1><div class="grid"><section class="card wide"><h2>Theme</h2><p class="mut">Pick a look. The whole dashboard changes right away.</p><div class="th">${TH.map(([id,n,d])=>`<button class="thc${S.settings.theme===id?' on':''}" data-a="theme" data-t="${id}" data-skin="${id}" aria-pressed="${S.settings.theme===id}"><span class="sw"><i style="background:var(--bg)"></i><i style="background:var(--card)"></i><i style="background:var(--acc)"></i><i style="background:var(--acc2)"></i></span><b>${n}</b><small>${d}</small></button>`).join('')}</div></section>
  <section class="card"><h2>Details</h2><label class="fl">Name in the greeting<input class="f" data-f="name" value="${esc(S.settings.name)}"></label><label class="fl">Daily water goal (glasses)<input class="f" type="number" inputmode="numeric" min="1" max="20" data-f="wgoal" value="${wg()}"></label></section>
+ <section class="card"><h2>Sync</h2>${sess?`<p class="mut">Signed in as <b>${esc(sess.email||'you')}</b>. Changes show up on your other devices within a minute, or right away when you open the app.</p><div class="two"><button class="btn" data-a="sbsync">Sync now</button><button class="btn ghost" data-a="sbout">Sign out</button></div>${lsGet('ehq-presync',null)?'<button class="link" data-a="sbold" style="margin-top:10px">Bring back what was on this device before sync</button>':''}`
+ :`<p class="mut">Sign in with the same email and password on each device to keep your iPad and phone in sync. New here? Tap Create account first.</p><label class="fl">Email<input class="f" id="sbe" type="email" autocomplete="email"></label><label class="fl">Password<input class="f" id="sbp" type="password" autocomplete="current-password"></label><div class="two"><button class="btn" data-a="sbin">Sign in</button><button class="btn ghost" data-a="sbup">Create account</button></div>`}${SYNC?`<p class="mut">${esc(SYNC)}</p>`:''}</section>
+ <section class="card"><h2>Linked calendars</h2><p class="mut">Show events from Google Calendar, Outlook or any calendar link. They appear next to your own events, view only.</p>${cals().map(c=>`<div class="xl"><span><b>${esc(c.name||'Calendar')}</b></span><button class="link" data-a="xdel" data-id="${c.id}">Remove</button></div>`).join('')}
+ <label class="fl" style="margin-top:12px">Name<input class="f" id="xname" placeholder="e.g. Google or Work"></label><label class="fl">Secret calendar link (ends in .ics)<input class="f" id="xurl" placeholder="https://…/basic.ics" autocomplete="off"></label>
+ <div class="two"><button class="btn" data-a="xadd">Add calendar</button>${cals().length?'<button class="btn ghost" data-a="xsync">Refresh</button>':''}</div>${XST?`<p class="mut">${esc(XST)}</p>`:''}</section>
  <section class="card"><h2>Install</h2>${installed()?'<p class="mut">You’re using the installed app.</p>':(deferred?'<p class="mut">Add Erendira HQ to your home screen so it opens like an app, even offline.</p><button class="btn" data-a="inst">Install app</button>':'<p class="mut">On iPad: tap Share, then <b>Add to Home Screen</b>. On Android: tap ⋮ in Chrome, then <b>Install app</b> or <b>Add to Home screen</b>.</p>')}</section>
  <section class="card"><h2>Backup</h2><p class="mut">Your dashboard saves on its own. You can also copy a backup to keep somewhere safe.</p><button class="btn" data-a="exp">Copy backup</button><label class="fl" style="margin-top:14px">Restore from a backup<textarea class="f" id="impt" placeholder="Paste a backup here"></textarea></label><button class="btn ghost" data-a="imp">Restore</button></section></div>`;
 
@@ -471,6 +572,14 @@ const A={
   const snap={};KEYS.forEach(k=>snap[k]=JSON.stringify(S[k]));KEYS.forEach(k=>{if(k in o){S[k]=norm(k,o[k]);save(k)}});render();
   toast('Backup restored',()=>{KEYS.forEach(k=>{S[k]=JSON.parse(snap[k]);save(k)});render()})},
  inst:()=>{if(!deferred)return;deferred.prompt();deferred.userChoice.finally(()=>{deferred=null;render()})},
+ xadd:()=>{const u=(document.getElementById('xurl').value||'').trim(),nm=(document.getElementById('xname').value||'').trim();if(!/^(https?|webcal):\/\//i.test(u)){toast('Paste the full calendar link first');return}
+  cals().push({id:uid(),name:nm||'Calendar',url:u});save('settings');syncCals()},
+ xdel:t=>{S.settings.cals=cals().filter(c=>c.id!==t.dataset.id);save('settings');XST='';syncCals(true).then(render)},
+ xsync:()=>syncCals(),
+ sbin:()=>sbAuth(false),sbup:()=>sbAuth(true),sbsync:()=>sbSync(),
+ sbout:()=>{fetch(SB_URL+'/auth/v1/logout',{method:'POST',headers:{apikey:SB_KEY,Authorization:'Bearer '+(sess&&sess.at)}}).catch(()=>{});sess=null;localStorage.removeItem('ehq-sb');SYNC='Signed out. Your data stays on this device.';status('local');render()},
+ sbold:()=>{const b=lsGet('ehq-presync',null);if(!b)return;const snap={};KEYS.forEach(k=>snap[k]=JSON.stringify(S[k]));KEYS.forEach(k=>{if(k in b){S[k]=norm(k,b[k]);save(k)}});localStorage.removeItem('ehq-presync');render();
+  toast('Brought back this device’s old data',()=>{KEYS.forEach(k=>{S[k]=JSON.parse(snap[k]);save(k)});render()})},
  undo:()=>{const u=tUndo;tUndo=null;tEl.classList.remove('show');if(u)u()}
 };
 document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(!t)return;const r=t.closest('[data-l][data-id]');const f=A[t.dataset.a];if(f)f(t,r&&r.dataset.l,r&&r.dataset.id,e)});
@@ -499,6 +608,7 @@ if(!inApp&&'serviceWorker' in navigator&&location.protocol!=='file:')navigator.s
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 route();
 initDb();
+if(cals().length)setTimeout(()=>syncCals(true),800);
 }
 </script>
 </body>
