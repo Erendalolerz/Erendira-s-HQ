@@ -135,7 +135,7 @@ label.fl{display:grid;gap:4px;font-size:14px;color:var(--mut);margin-bottom:12px
 .seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:4px 0 12px}
 .seg button{border:0;background:var(--bg);border-radius:12px;min-height:44px;font-size:13px;padding:4px 2px}
 .seg .on{background:var(--acc);color:var(--on)}
-.up li{display:grid;grid-template-columns:86px minmax(0,1fr) auto;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.up li{display:grid;grid-template-columns:86px minmax(0,1fr);column-gap:10px;row-gap:2px;padding:10px 0;border-bottom:1px solid var(--line);align-items:baseline}.up li>span:nth-child(2){overflow-wrap:anywhere}.up li>.mut{grid-column:2;font-size:13px;overflow-wrap:anywhere}
 .up li:last-child{border:0}.up .d{font-size:13px;color:var(--acc);font-weight:500}
 .meal3 label{display:grid;grid-template-columns:78px minmax(0,1fr);align-items:center;border-bottom:1px solid var(--line)}
 .meal3 label:last-child{border:0}.meal3 span{font-size:13px;color:var(--mut)}
@@ -156,6 +156,7 @@ button.dot{width:28px;height:28px;margin:8px;box-shadow:inset 0 0 0 7px var(--ca
 .big{font:400 44px/1 var(--fd)}
 .hm{display:grid;grid-template-rows:repeat(7,minmax(0,1fr));grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;margin-top:8px}
 .hm i{aspect-ratio:1;border-radius:4px;background:color-mix(in srgb,var(--acc) var(--p),var(--bg))}.hm i.fut{opacity:.3}
+.u{font-size:.55em;font-weight:500;margin-left:1px;letter-spacing:.02em;opacity:.75}.bars small .u{font-size:.85em}.apps .u{font-size:.85em}
 .apps li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}.apps li:last-child{border:0}
 .act{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;height:130px;margin:6px 0 4px}.bars div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:3px;min-width:0}.bars i{display:block;width:100%;max-width:34px;min-height:3px;background:var(--acc);border-radius:6px 6px 2px 2px}.bars small{font-size:10.5px;color:var(--mut);white-space:nowrap}.bars span{font-size:12px;color:var(--mut)}
@@ -438,6 +439,8 @@ setInterval(()=>{if(document.visibilityState==='visible')sbSync()},60000);
 
 // phone data: screen time (Android usage access) and steps (Health Connect)
 let PST={usage:null,health:null};
+const fmh=m=>{m=Math.round(m||0);const h=Math.floor(m/60),r=m%60;return(h?`${h}<span class="u">hr</span>`:'')+(r||!h?`${h?' ':''}${r}<span class="u">min</span>`:'')};
+const fmb=m=>{m=Math.round(m||0);return m>=60?`${(m/60).toFixed(m>=600?0:1).replace(/\.0$/,'')}<span class="u">hr</span>`:`${m}<span class="u">m</span>`};
 const fm=m=>{m=Math.round(m||0);return m>=60?Math.floor(m/60)+'h '+(m%60?m%60+'m':''):m+'m'};
 function bridge(fn,...a){return new Promise((res,rej)=>{const id=uid();xCb[id]=(ok,t)=>ok?res(t):rej(new Error(t));window.EHQ[fn](...a,id)})}
 const hasBridge=()=>inApp&&window.EHQ&&typeof window.EHQ.screenTime==='function';
@@ -462,11 +465,11 @@ function phoneHelp(){if(!inApp)return S.phone.upd?`<p class="mut">From your phon
 function activityCard(s){const o=S.phone.days[s]||{},st=o.steps,p=Math.min(100,Math.round((st||0)/sg()*100));const apps=s===TODAY?(S.phone.apps||[]).slice(0,3):[];
  return`<section class="card"><h2>Activity</h2>${st!=null?`<div class="act"><b class="big">${(st||0).toLocaleString('en-US')}</b><span class="mut">steps · goal ${sg().toLocaleString('en-US')}</span></div><div class="bar" style="margin:8px 0 10px"><i style="width:${p}%"></i></div>`:''}
  ${(()=>{const t=[o.exMin?fm(o.exMin)+' of workouts':'',o.kcal?o.kcal+' active calories':''].filter(Boolean).join(' · ');return t?`<p class="mut">${t}</p>`:''})()}
- ${o.screen!=null?`<div class="act" style="margin-top:10px"><b class="big" style="font-size:32px">${fm(o.screen)}</b><span class="mut">screen time</span></div>${apps.length?`<ul class="apps">${apps.map(a=>`<li><span>${esc(a.name)}</span><span class="mut">${fm(a.min)}</span></li>`).join('')}</ul>`:''}`:''}
+ ${o.screen!=null?`<div class="act" style="margin-top:10px"><b class="big" style="font-size:32px">${fmh(o.screen)}</b><span class="mut">screen time</span></div>${apps.length?`<ul class="apps">${apps.map(a=>`<li><span>${esc(a.name)}</span><span class="mut">${fmh(a.min)}</span></li>`).join('')}</ul>`:''}`:''}
  ${phoneHelp()}</section>`}
 function weekBars(){const ds7=[6,5,4,3,2,1,0].map(i=>addD(TODAY,-i)),D=S.phone.days;
  const chart=(k,fmt,goal)=>{const v=ds7.map(d=>(D[d]||{})[k]),mx=Math.max(goal||0,...v.map(x=>x||0),1);return v.some(x=>x!=null)?`<div class="bars">${v.map((x,i)=>`<div><small>${x!=null?fmt(x):''}</small><i style="height:${Math.round((x||0)/mx*100)}%"></i><span>${'SMTWTFS'[pd(ds7[i]).getDay()]}</span></div>`).join('')}</div>`:''};
- const a=chart('steps',x=>x>=1000?(x/1000).toFixed(1)+'k':x,sg()),b=chart('screen',x=>fm(x).replace(' ',''));
+ const a=chart('steps',x=>x>=1000?(x/1000).toFixed(1)+'k':x,sg()),b=chart('screen',fmb);
  return`<section class="card"><h2>Steps &amp; screen time</h2><p class="mut">Last 7 days</p>${a?'<h3>Steps</h3>'+a:''}${b?'<h3 style="margin-top:14px">Screen time</h3>'+b:''}${phoneHelp()}</section>`}
 
 // views
