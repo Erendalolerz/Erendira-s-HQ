@@ -21,7 +21,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.11.1'
 
       - name: Check signing key
         env:
@@ -55,22 +55,29 @@ jobs:
           G
 
           cat > $P/build.gradle <<'G'
-          plugins { id 'com.android.application' version '8.5.2' apply false }
+          plugins {
+            id 'com.android.application' version '8.9.1' apply false
+            id 'org.jetbrains.kotlin.android' version '2.1.20' apply false
+          }
           G
 
           cat > $P/gradle.properties <<'G'
           android.useAndroidX=true
           org.gradle.jvmargs=-Xmx2g
+          kotlin.code.style=official
           G
 
           cat > $P/app/build.gradle <<'G'
-          plugins { id 'com.android.application' }
+          plugins {
+            id 'com.android.application'
+            id 'org.jetbrains.kotlin.android'
+          }
           android {
             namespace 'com.erendira.hq'
-            compileSdk 34
+            compileSdk 36
             defaultConfig {
               applicationId 'com.erendira.hq'
-              minSdk 24
+              minSdk 26
               targetSdk 34
               versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
               versionName "1.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
@@ -91,15 +98,34 @@ jobs:
               sourceCompatibility JavaVersion.VERSION_17
               targetCompatibility JavaVersion.VERSION_17
             }
+            kotlinOptions { jvmTarget = '17' }
             lint { checkReleaseBuilds false; abortOnError false }
           }
-          dependencies { implementation 'androidx.webkit:webkit:1.11.0' }
+          dependencies {
+            implementation 'androidx.webkit:webkit:1.11.0'
+            implementation 'androidx.activity:activity:1.10.1'
+            implementation 'androidx.health.connect:connect-client:1.1.0'
+            implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+          }
           G
 
           cat > $P/app/src/main/AndroidManifest.xml <<'G'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET" />
+            <!-- Screen time: you turn this on yourself in Settings > Usage access -->
+            <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+            <!-- Steps and workouts from Health Connect, read only -->
+            <uses-permission android:name="android.permission.health.READ_STEPS" />
+            <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+            <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+            <queries>
+              <package android:name="com.google.android.apps.healthdata" />
+              <intent>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+              </intent>
+            </queries>
             <application
               android:label="Erendira HQ"
               android:icon="@mipmap/ic_launcher"
@@ -115,6 +141,22 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER" />
                 </intent-filter>
               </activity>
+              <!-- Health Connect asks every app to explain how it uses health data -->
+              <activity android:name=".PrivacyActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+                </intent-filter>
+              </activity>
+              <activity-alias
+                android:name="ViewPermissionUsageActivity"
+                android:exported="true"
+                android:targetActivity=".PrivacyActivity"
+                android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+                <intent-filter>
+                  <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                  <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+                </intent-filter>
+              </activity-alias>
             </application>
           </manifest>
           G
@@ -130,15 +172,133 @@ jobs:
           </resources>
           G
 
-          cat > $J/MainActivity.java <<'G'
+          cat > $J/PrivacyActivity.java <<'G'
           package com.erendira.hq;
 
           import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.TextView;
+
+          // Shown when you ask Health Connect how Erendira HQ uses your data.
+          public class PrivacyActivity extends Activity {
+            @Override
+            protected void onCreate(Bundle saved) {
+              super.onCreate(saved);
+              TextView t = new TextView(this);
+              int pad = (int) (24 * getResources().getDisplayMetrics().density);
+              t.setPadding(pad, pad * 2, pad, pad);
+              t.setTextSize(17);
+              t.setText("Erendira HQ reads your steps, workouts and active calories from Health Connect "
+                + "to show them on your dashboard. It never writes health data, and it only shares it "
+                + "with your own private sync account if you sign in to sync.");
+              setContentView(t);
+            }
+          }
+          G
+
+          cat > $J/Health.kt <<'G'
+          package com.erendira.hq
+
+          import android.content.Context
+          import androidx.activity.result.contract.ActivityResultContract
+          import androidx.health.connect.client.HealthConnectClient
+          import androidx.health.connect.client.PermissionController
+          import androidx.health.connect.client.permission.HealthPermission
+          import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+          import androidx.health.connect.client.records.ExerciseSessionRecord
+          import androidx.health.connect.client.records.StepsRecord
+          import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+          import androidx.health.connect.client.time.TimeRangeFilter
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.time.LocalDate
+          import java.time.Period
+          import kotlin.math.roundToLong
+
+          // Reads daily totals from Health Connect and hands them to the page as JSON.
+          object Health {
+            fun interface Done { fun done(json: String) }
+
+            private val STEPS = HealthPermission.getReadPermission(StepsRecord::class)
+            private val EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+            private val CALORIES = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
+
+            @JvmStatic fun perms(): Set<String> = setOf(STEPS, EXERCISE, CALORIES)
+
+            @JvmStatic fun contract(): ActivityResultContract<Set<String>, Set<String>> =
+              PermissionController.createRequestPermissionResultContract()
+
+            // "ok", "update" (Health Connect needs an update) or "none" (not on this phone)
+            @JvmStatic fun status(ctx: Context): String = when (HealthConnectClient.getSdkStatus(ctx)) {
+              HealthConnectClient.SDK_AVAILABLE -> "ok"
+              HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> "update"
+              else -> "none"
+            }
+
+            @JvmStatic fun read(ctx: Context, days: Int, cb: Done) {
+              CoroutineScope(Dispatchers.IO).launch {
+                val out = JSONObject()
+                try {
+                  if (status(ctx) != "ok") throw IllegalStateException(status(ctx))
+                  val client = HealthConnectClient.getOrCreate(ctx)
+                  val granted = client.permissionController.getGrantedPermissions()
+                  if (STEPS !in granted && EXERCISE !in granted && CALORIES !in granted) {
+                    out.put("ok", false).put("why", "perm")
+                  } else {
+                    val metrics = buildSet {
+                      if (STEPS in granted) add(StepsRecord.COUNT_TOTAL)
+                      if (EXERCISE in granted) add(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)
+                      if (CALORIES in granted) add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+                    }
+                    val today = LocalDate.now()
+                    val groups = client.aggregateGroupByPeriod(
+                      AggregateGroupByPeriodRequest(
+                        metrics = metrics,
+                        timeRangeFilter = TimeRangeFilter.between(
+                          today.minusDays((days - 1).toLong()).atStartOfDay(),
+                          today.plusDays(1).atStartOfDay()
+                        ),
+                        timeRangeSlicer = Period.ofDays(1)
+                      )
+                    )
+                    val arr = JSONArray()
+                    for (g in groups) {
+                      val o = JSONObject().put("date", g.startTime.toLocalDate().toString())
+                      if (STEPS in granted) o.put("steps", g.result[StepsRecord.COUNT_TOTAL] ?: 0L)
+                      if (EXERCISE in granted) o.put("exMin", g.result[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes() ?: 0L)
+                      if (CALORIES in granted) o.put("kcal", (g.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0).roundToLong())
+                      arr.put(o)
+                    }
+                    out.put("ok", true).put("days", arr)
+                  }
+                } catch (e: Exception) {
+                  out.put("ok", false).put("why", e.message ?: e.javaClass.simpleName)
+                }
+                cb.done(out.toString())
+              }
+            }
+          }
+          G
+
+          cat > $J/MainActivity.java <<'G'
+          package com.erendira.hq;
+
+          import android.app.AppOpsManager;
+          import android.app.usage.UsageEvents;
+          import android.app.usage.UsageStatsManager;
           import android.content.Intent;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Process;
+          import android.provider.Settings;
           import android.view.View;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebResourceRequest;
@@ -146,15 +306,34 @@ jobs:
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import androidx.activity.ComponentActivity;
+          import androidx.activity.result.ActivityResultLauncher;
           import androidx.webkit.WebViewAssetLoader;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.Calendar;
+          import java.util.Collections;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Set;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
 
-          public class MainActivity extends Activity {
+          public class MainActivity extends ComponentActivity {
             private WebView web;
             private static final String HOST = "appassets.androidplatform.net";
+            private ActivityResultLauncher<Set<String>> healthAsk;
 
             @Override
             protected void onCreate(Bundle saved) {
               super.onCreate(saved);
+              healthAsk = registerForActivityResult(Health.contract(), granted ->
+                js("window.__ehqHealth&&window.__ehqHealth(" + (granted != null && !granted.isEmpty()) + ")"));
               web = new WebView(this);
               setContentView(web);
               WebSettings s = web.getSettings();
@@ -190,30 +369,208 @@ jobs:
             }
 
             @Override
+            @SuppressWarnings("deprecation")
             public void onBackPressed() {
               if (web.canGoBack()) web.goBack();
               else super.onBackPressed();
             }
 
+            private void js(final String code) {
+              runOnUiThread(() -> web.evaluateJavascript(code, null));
+            }
+
+            // Sends a result back to the page through window.__ehqFetch(id, ok, text)
+            private void reply(String id, boolean ok, String body) {
+              js("window.__ehqFetch(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(body) + ")");
+            }
+
+            // ---- Screen time ----
+            private boolean hasUsageAccess() {
+              AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+              int mode = Build.VERSION.SDK_INT >= 29
+                ? ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), getPackageName())
+                : ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), getPackageName());
+              return mode == AppOpsManager.MODE_ALLOWED;
+            }
+
+            private long dayStart(int daysAgo) {
+              Calendar c = Calendar.getInstance();
+              c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0); c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
+              c.add(Calendar.DAY_OF_YEAR, -daysAgo);
+              return c.getTimeInMillis();
+            }
+
+            // Adds up how long each app was on screen between start and end.
+            private Map<String, Long> usage(long start, long end, Set<String> skip) {
+              UsageStatsManager usm = (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
+              UsageEvents ev = usm.queryEvents(start, end);
+              UsageEvents.Event e = new UsageEvents.Event();
+              Map<String, Long> open = new HashMap<>();
+              Map<String, Long> total = new HashMap<>();
+              Set<String> seen = new HashSet<>();
+              while (ev.hasNextEvent()) {
+                ev.getNextEvent(e);
+                String pkg = e.getPackageName();
+                if (pkg == null || skip.contains(pkg)) continue;
+                String key = pkg + "/" + e.getClassName();
+                int t = e.getEventType();
+                if (t == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                  open.put(key, e.getTimeStamp());
+                  seen.add(key);
+                } else if (t == UsageEvents.Event.MOVE_TO_BACKGROUND) {
+                  Long from = open.remove(key);
+                  if (from == null && !seen.contains(key)) from = start; // already open when the day began
+                  seen.add(key);
+                  if (from != null) total.put(pkg, total.getOrDefault(pkg, 0L) + (e.getTimeStamp() - from));
+                }
+              }
+              long now = Math.min(end, System.currentTimeMillis());
+              for (Map.Entry<String, Long> o : open.entrySet()) {
+                String pkg = o.getKey().substring(0, o.getKey().indexOf('/'));
+                total.put(pkg, total.getOrDefault(pkg, 0L) + (now - o.getValue()));
+              }
+              return total;
+            }
+
+            private Set<String> skipList() {
+              Set<String> skip = new HashSet<>();
+              skip.add("com.android.systemui");
+              Intent home = new Intent(Intent.ACTION_MAIN);
+              home.addCategory(Intent.CATEGORY_HOME);
+              for (ResolveInfo r : getPackageManager().queryIntentActivities(home, 0)) skip.add(r.activityInfo.packageName);
+              return skip;
+            }
+
+            private String appName(String pkg) {
+              try {
+                PackageManager pm = getPackageManager();
+                ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                return pm.getApplicationLabel(ai).toString();
+              } catch (Exception e) {
+                String[] parts = pkg.split("\\.");
+                String n = parts[parts.length - 1];
+                return n.isEmpty() ? pkg : Character.toUpperCase(n.charAt(0)) + n.substring(1);
+              }
+            }
+
             class Bridge {
               @JavascriptInterface
               public void setBar(final String hex) {
-                runOnUiThread(new Runnable() {
-                  public void run() {
+                runOnUiThread(() -> {
+                  try {
+                    int c = Color.parseColor(hex);
+                    getWindow().setStatusBarColor(c);
+                    getWindow().setNavigationBarColor(c);
+                    double l = (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0;
+                    View d = getWindow().getDecorView();
+                    int f = d.getSystemUiVisibility();
+                    int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 26) light |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    f = l > 0.6 ? (f | light) : (f & ~light);
+                    d.setSystemUiVisibility(f);
+                  } catch (Exception e) { }
+                });
+              }
+
+              // Downloads a calendar (or any text) for the page, off the main thread.
+              @JavascriptInterface
+              public void fetchText(final String url, final String id) {
+                new Thread(() -> {
+                  boolean ok = false;
+                  String body;
+                  try {
+                    if (!url.startsWith("https://") && !url.startsWith("http://")) throw new Exception("Not a web link");
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(30000);
+                    int code = c.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                      BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                      StringBuilder sb = new StringBuilder();
+                      char[] buf = new char[8192];
+                      int n;
+                      while ((n = in.read(buf)) > 0) sb.append(buf, 0, n);
+                      in.close();
+                      body = sb.toString();
+                      ok = true;
+                    } else {
+                      body = "HTTP " + code;
+                    }
+                  } catch (Exception e) {
+                    body = String.valueOf(e.getMessage());
+                  }
+                  reply(id, ok, body);
+                }).start();
+              }
+
+              @JavascriptInterface
+              public boolean usageAccess() { return hasUsageAccess(); }
+
+              @JavascriptInterface
+              public void openUsageAccess() {
+                runOnUiThread(() -> {
+                  try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                  catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+                });
+              }
+
+              // Screen time for each of the last `days` days, plus today's top apps.
+              @JavascriptInterface
+              public void screenTime(final int days, final String id) {
+                new Thread(() -> {
+                  try {
+                    if (!hasUsageAccess()) { reply(id, false, "perm"); return; }
+                    Set<String> skip = skipList();
+                    JSONArray list = new JSONArray();
+                    Map<String, Long> today = null;
+                    for (int i = days - 1; i >= 0; i--) {
+                      long a = dayStart(i), b = dayStart(i - 1);
+                      Map<String, Long> m = usage(a, b, skip);
+                      long sum = 0;
+                      for (long v : m.values()) sum += v;
+                      Calendar c = Calendar.getInstance();
+                      c.setTimeInMillis(a);
+                      String date = String.format(java.util.Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+                      list.put(new JSONObject().put("date", date).put("min", Math.round(sum / 60000.0)));
+                      if (i == 0) today = m;
+                    }
+                    List<Map.Entry<String, Long>> top = new ArrayList<>(today.entrySet());
+                    Collections.sort(top, (x, y) -> Long.compare(y.getValue(), x.getValue()));
+                    JSONArray apps = new JSONArray();
+                    for (int k = 0; k < Math.min(6, top.size()); k++) {
+                      long min = Math.round(top.get(k).getValue() / 60000.0);
+                      if (min < 1) break;
+                      apps.put(new JSONObject().put("name", appName(top.get(k).getKey())).put("min", min));
+                    }
+                    reply(id, true, new JSONObject().put("days", list).put("apps", apps).toString());
+                  } catch (Exception e) {
+                    reply(id, false, String.valueOf(e.getMessage()));
+                  }
+                }).start();
+              }
+
+              // ---- Steps and activity (Health Connect) ----
+              @JavascriptInterface
+              public String healthStatus() { return Health.status(MainActivity.this); }
+
+              @JavascriptInterface
+              public void healthConnect() {
+                runOnUiThread(() -> {
+                  String st = Health.status(MainActivity.this);
+                  if (st.equals("ok")) {
+                    healthAsk.launch(Health.perms());
+                  } else {
                     try {
-                      int c = Color.parseColor(hex);
-                      getWindow().setStatusBarColor(c);
-                      getWindow().setNavigationBarColor(c);
-                      double l = (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0;
-                      View d = getWindow().getDecorView();
-                      int f = d.getSystemUiVisibility();
-                      int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                      if (Build.VERSION.SDK_INT >= 26) light |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                      f = l > 0.6 ? (f | light) : (f & ~light);
-                      d.setSystemUiVisibility(f);
+                      startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("market://details?id=com.google.android.apps.healthdata")));
                     } catch (Exception e) { }
                   }
                 });
+              }
+
+              @JavascriptInterface
+              public void healthRead(final int days, final String id) {
+                Health.read(MainActivity.this, days, json -> reply(id, true, json));
               }
             }
           }
