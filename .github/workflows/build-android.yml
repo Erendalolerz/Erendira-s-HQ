@@ -39,7 +39,7 @@ jobs:
           set -e
           P=android
           J=$P/app/src/main/java/com/erendira/hq
-          mkdir -p $J $P/app/src/main/assets $P/app/src/main/res/mipmap-xxxhdpi $P/app/src/main/res/values
+          mkdir -p $J $P/app/src/main/assets $P/app/src/main/res/mipmap-xxxhdpi $P/app/src/main/res/values $P/app/src/main/res/drawable
           cp index.html $P/app/src/main/assets/index.html
           cp icon-512.png $P/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           echo "$KS" | base64 -d > $P/ehq.jks
@@ -115,10 +115,20 @@ jobs:
             <uses-permission android:name="android.permission.INTERNET" />
             <!-- Screen time: you turn this on yourself in Settings > Usage access -->
             <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
-            <!-- Steps and workouts from Health Connect, read only -->
+            <!-- Steps, workouts, heart rate and sleep from Health Connect, read only -->
             <uses-permission android:name="android.permission.health.READ_STEPS" />
             <uses-permission android:name="android.permission.health.READ_EXERCISE" />
             <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+            <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+            <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE" />
+            <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+            <uses-permission android:name="android.permission.health.READ_SLEEP" />
+            <!-- Reminders: notifications at the right minute, restored after a restart -->
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+            <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+            <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+            <uses-permission android:name="android.permission.VIBRATE" />
             <queries>
               <package android:name="com.google.android.apps.healthdata" />
               <intent>
@@ -141,6 +151,12 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER" />
                 </intent-filter>
               </activity>
+              <receiver android:name=".ReminderReceiver" android:exported="false">
+                <intent-filter>
+                  <action android:name="android.intent.action.BOOT_COMPLETED" />
+                  <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                </intent-filter>
+              </receiver>
               <!-- Health Connect asks every app to explain how it uses health data -->
               <activity android:name=".PrivacyActivity" android:exported="true">
                 <intent-filter>
@@ -172,6 +188,118 @@ jobs:
           </resources>
           G
 
+          cat > $P/app/src/main/res/drawable/ic_stat.xml <<'G'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+            android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="#FFFFFFFF"
+              android:pathData="M12,22a2,2 0,0 0,2 -2h-4a2,2 0,0 0,2 2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4a1.5,1.5 0,0 0,-3 0v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z" />
+          </vector>
+          G
+
+          cat > $J/Reminders.java <<'G'
+          package com.erendira.hq;
+
+          import android.app.AlarmManager;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          // Keeps the list of upcoming reminders the page sends, and sets an alarm for each one.
+          final class Reminders {
+            static final String CHANNEL = "reminders";
+
+            private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("reminders", Context.MODE_PRIVATE); }
+
+            private static PendingIntent pending(Context c, int code, String title, String body, int flags) {
+              Intent i = new Intent(c, ReminderReceiver.class).setAction("com.erendira.hq.REMIND." + code);
+              if (title != null) i.putExtra("title", title).putExtra("body", body).putExtra("code", code);
+              return PendingIntent.getBroadcast(c, code, i, PendingIntent.FLAG_IMMUTABLE | flags);
+            }
+
+            static synchronized void set(Context c, String json) {
+              cancelAll(c);
+              prefs(c).edit().putString("list", json).apply();
+              reschedule(c);
+            }
+
+            static synchronized void reschedule(Context c) {
+              try {
+                AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                JSONArray list = new JSONArray(prefs(c).getString("list", "[]"));
+                JSONArray codes = new JSONArray();
+                long now = System.currentTimeMillis();
+                boolean exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+                for (int k = 0; k < list.length(); k++) {
+                  JSONObject o = list.getJSONObject(k);
+                  long at = o.getLong("at");
+                  if (at <= now) continue;
+                  int code = o.getString("id").hashCode();
+                  PendingIntent pi = pending(c, code, o.optString("title", "Erendira HQ"), o.optString("body", ""), PendingIntent.FLAG_UPDATE_CURRENT);
+                  if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                  else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
+                  codes.put(code);
+                }
+                prefs(c).edit().putString("codes", codes.toString()).apply();
+              } catch (Exception e) { }
+            }
+
+            static void cancelAll(Context c) {
+              try {
+                AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+                JSONArray codes = new JSONArray(prefs(c).getString("codes", "[]"));
+                for (int k = 0; k < codes.length(); k++) {
+                  PendingIntent pi = pending(c, codes.getInt(k), null, null, PendingIntent.FLAG_NO_CREATE);
+                  if (pi != null) { am.cancel(pi); pi.cancel(); }
+                }
+              } catch (Exception e) { }
+            }
+
+            static void show(Context c, String title, String body, int code) {
+              NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+              nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_HIGH));
+              Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+              PendingIntent tap = PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              Notification n = new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build();
+              try { nm.notify(code, n); } catch (SecurityException e) { }
+            }
+          }
+          G
+
+          cat > $J/ReminderReceiver.java <<'G'
+          package com.erendira.hq;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          // Shows a reminder when its alarm goes off, and puts the alarms back after a restart or update.
+          public class ReminderReceiver extends BroadcastReceiver {
+            @Override
+            public void onReceive(Context c, Intent i) {
+              String a = i.getAction();
+              if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
+                Reminders.reschedule(c);
+                return;
+              }
+              Reminders.show(c, i.getStringExtra("title"), i.getStringExtra("body"), i.getIntExtra("code", 0));
+            }
+          }
+          G
+
           cat > $J/PrivacyActivity.java <<'G'
           package com.erendira.hq;
 
@@ -188,7 +316,7 @@ jobs:
               int pad = (int) (24 * getResources().getDisplayMetrics().density);
               t.setPadding(pad, pad * 2, pad, pad);
               t.setTextSize(17);
-              t.setText("Erendira HQ reads your steps, workouts and active calories from Health Connect "
+              t.setText("Erendira HQ reads your steps, workouts, active calories, heart rate, distance and sleep from Health Connect "
                 + "to show them on your dashboard. It never writes health data, and it only shares it "
                 + "with your own private sync account if you sign in to sync.");
               setContentView(t);
@@ -203,30 +331,48 @@ jobs:
           import androidx.activity.result.contract.ActivityResultContract
           import androidx.health.connect.client.HealthConnectClient
           import androidx.health.connect.client.PermissionController
+          import androidx.health.connect.client.aggregate.AggregateMetric
+          import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
           import androidx.health.connect.client.permission.HealthPermission
           import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+          import androidx.health.connect.client.records.DistanceRecord
           import androidx.health.connect.client.records.ExerciseSessionRecord
+          import androidx.health.connect.client.records.HeartRateRecord
+          import androidx.health.connect.client.records.RestingHeartRateRecord
+          import androidx.health.connect.client.records.SleepSessionRecord
           import androidx.health.connect.client.records.StepsRecord
           import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+          import androidx.health.connect.client.request.AggregateRequest
+          import androidx.health.connect.client.request.ReadRecordsRequest
           import androidx.health.connect.client.time.TimeRangeFilter
           import kotlinx.coroutines.CoroutineScope
           import kotlinx.coroutines.Dispatchers
           import kotlinx.coroutines.launch
           import org.json.JSONArray
           import org.json.JSONObject
+          import java.time.Duration
+          import java.time.Instant
           import java.time.LocalDate
+          import java.time.LocalDateTime
           import java.time.Period
+          import java.time.ZoneId
           import kotlin.math.roundToLong
 
           // Reads daily totals from Health Connect and hands them to the page as JSON.
           object Health {
             fun interface Done { fun done(json: String) }
 
-            private val STEPS = HealthPermission.getReadPermission(StepsRecord::class)
-            private val EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
-            private val CALORIES = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
+            private val READS = linkedMapOf(
+              "steps" to HealthPermission.getReadPermission(StepsRecord::class),
+              "exercise" to HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+              "calories" to HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+              "heart" to HealthPermission.getReadPermission(HeartRateRecord::class),
+              "resting" to HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+              "distance" to HealthPermission.getReadPermission(DistanceRecord::class),
+              "sleep" to HealthPermission.getReadPermission(SleepSessionRecord::class)
+            )
 
-            @JvmStatic fun perms(): Set<String> = setOf(STEPS, EXERCISE, CALORIES)
+            @JvmStatic fun perms(): Set<String> = READS.values.toSet()
 
             @JvmStatic fun contract(): ActivityResultContract<Set<String>, Set<String>> =
               PermissionController.createRequestPermissionResultContract()
@@ -238,41 +384,137 @@ jobs:
               else -> "none"
             }
 
+            private fun appName(ctx: Context, pkg: String): String =
+              if (pkg == "android" || pkg.startsWith("com.android.healthconnect")) "your phone"
+              else try {
+                val pm = ctx.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+              } catch (e: Exception) { "another app" }
+
+            // Name, and whether it counts as cardio
+            private fun kind(type: Int): Pair<String, Boolean> = when (type) {
+              ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "Walk" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "Hike" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL -> "Run" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_BIKING, ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "Bike" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "Elliptical" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING, ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE -> "Stairs" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_ROWING, ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE -> "Rowing" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_DANCING -> "Dance" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL, ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "Swim" to true
+              ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING, ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "Weights" to false
+              ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "Yoga" to false
+              ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING -> "Stretching" to false
+              else -> "Workout" to false
+            }
+
             @JvmStatic fun read(ctx: Context, days: Int, cb: Done) {
               CoroutineScope(Dispatchers.IO).launch {
-                val out = JSONObject()
+                val out = JSONObject().put("v", 2)
                 try {
                   if (status(ctx) != "ok") throw IllegalStateException(status(ctx))
                   val client = HealthConnectClient.getOrCreate(ctx)
                   val granted = client.permissionController.getGrantedPermissions()
-                  if (STEPS !in granted && EXERCISE !in granted && CALORIES !in granted) {
+                  val can = READS.filterValues { it in granted }.keys
+                  out.put("can", JSONArray(can.toList()))
+                  if (can.isEmpty()) {
                     out.put("ok", false).put("why", "perm")
                   } else {
-                    val metrics = buildSet {
-                      if (STEPS in granted) add(StepsRecord.COUNT_TOTAL)
-                      if (EXERCISE in granted) add(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)
-                      if (CALORIES in granted) add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
-                    }
+                    val zone = ZoneId.systemDefault()
                     val today = LocalDate.now()
-                    val groups = client.aggregateGroupByPeriod(
-                      AggregateGroupByPeriodRequest(
-                        metrics = metrics,
-                        timeRangeFilter = TimeRangeFilter.between(
-                          today.minusDays((days - 1).toLong()).atStartOfDay(),
-                          today.plusDays(1).atStartOfDay()
-                        ),
-                        timeRangeSlicer = Period.ofDays(1)
-                      )
-                    )
-                    val arr = JSONArray()
-                    for (g in groups) {
-                      val o = JSONObject().put("date", g.startTime.toLocalDate().toString())
-                      if (STEPS in granted) o.put("steps", g.result[StepsRecord.COUNT_TOTAL] ?: 0L)
-                      if (EXERCISE in granted) o.put("exMin", g.result[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.toMinutes() ?: 0L)
-                      if (CALORIES in granted) o.put("kcal", (g.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: 0.0).roundToLong())
-                      arr.put(o)
+                    val first = today.minusDays((days - 1).toLong())
+                    val byDay = sortedMapOf<String, JSONObject>()
+                    fun day(d: LocalDate) = byDay.getOrPut(d.toString()) { JSONObject().put("date", d.toString()) }
+                    val errs = JSONArray()
+                    // Each reading is on its own, so one that fails never hides the others
+                    suspend fun part(name: String, body: suspend () -> Unit) {
+                      if (name !in can) return
+                      try { body() } catch (e: Exception) { errs.put(name + ": " + (e.message ?: e.javaClass.simpleName)) }
                     }
-                    out.put("ok", true).put("days", arr)
+                    suspend fun daily(
+                      metrics: Set<AggregateMetric<*>>,
+                      from: LocalDateTime = first.atStartOfDay(),
+                      to: LocalDateTime = today.plusDays(1).atStartOfDay()
+                    ): List<AggregationResultGroupedByPeriod> = client.aggregateGroupByPeriod(
+                      AggregateGroupByPeriodRequest(metrics, TimeRangeFilter.between(from, to), Period.ofDays(1))
+                    )
+
+                    // Days with nothing recorded are left out, so the page can tell "no data" from zero
+                    part("steps") {
+                      val from = linkedSetOf<String>()
+                      for (g in daily(setOf(StepsRecord.COUNT_TOTAL))) {
+                        val n = g.result[StepsRecord.COUNT_TOTAL] ?: continue
+                        day(g.startTime.toLocalDate()).put("steps", n)
+                        g.result.dataOrigins.forEach { from.add(appName(ctx, it.packageName)) }
+                      }
+                      out.put("from", JSONArray(from.toList()))
+                    }
+                    part("distance") {
+                      for (g in daily(setOf(DistanceRecord.DISTANCE_TOTAL)))
+                        g.result[DistanceRecord.DISTANCE_TOTAL]?.let { day(g.startTime.toLocalDate()).put("m", it.inMeters.roundToLong()) }
+                    }
+                    part("calories") {
+                      for (g in daily(setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)))
+                        g.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.let { day(g.startTime.toLocalDate()).put("kcal", it.inKilocalories.roundToLong()) }
+                    }
+                    part("heart") {
+                      for (g in daily(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MIN, HeartRateRecord.BPM_MAX))) {
+                        val o = day(g.startTime.toLocalDate())
+                        g.result[HeartRateRecord.BPM_AVG]?.let { o.put("hr", it) }
+                        g.result[HeartRateRecord.BPM_MIN]?.let { o.put("hrLo", it) }
+                        g.result[HeartRateRecord.BPM_MAX]?.let { o.put("hrHi", it) }
+                      }
+                      val last = client.readRecords(
+                        ReadRecordsRequest(
+                          recordType = HeartRateRecord::class,
+                          timeRangeFilter = TimeRangeFilter.between(Instant.now().minus(Duration.ofDays(2)), Instant.now()),
+                          ascendingOrder = false,
+                          pageSize = 1
+                        )
+                      ).records.firstOrNull()?.samples?.maxByOrNull { it.time }
+                      if (last != null) out.put("last", JSONObject().put("bpm", last.beatsPerMinute).put("at", last.time.toEpochMilli()))
+                    }
+                    part("resting") {
+                      for (g in daily(setOf(RestingHeartRateRecord.BPM_AVG)))
+                        g.result[RestingHeartRateRecord.BPM_AVG]?.let { day(g.startTime.toLocalDate()).put("rest", it) }
+                    }
+                    part("sleep") {
+                      // 6 pm to 6 pm, so a night counts for the morning you wake up
+                      val a = first.minusDays(1).atTime(18, 0)
+                      for (g in daily(setOf(SleepSessionRecord.SLEEP_DURATION_TOTAL), a, today.atTime(18, 0)))
+                        g.result[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.let { day(g.startTime.toLocalDate().plusDays(1)).put("sleep", it.toMinutes()) }
+                    }
+                    part("exercise") {
+                      for (g in daily(setOf(ExerciseSessionRecord.EXERCISE_DURATION_TOTAL)))
+                        g.result[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.let { day(g.startTime.toLocalDate()).put("exMin", it.toMinutes()) }
+                      val recent = maxOf(first, today.minusDays(6)).atStartOfDay()
+                      val list = client.readRecords(
+                        ReadRecordsRequest(
+                          recordType = ExerciseSessionRecord::class,
+                          timeRangeFilter = TimeRangeFilter.between(recent, today.plusDays(1).atStartOfDay()),
+                          ascendingOrder = false,
+                          pageSize = 20
+                        )
+                      ).records
+                      for ((k, r) in list.withIndex()) {
+                        val (name, cardio) = kind(r.exerciseType)
+                        val at = r.startTime.atZone(zone)
+                        val o = JSONObject().put("t", name).put("c", cardio)
+                          .put("at", at.toLocalTime().toString().take(5))
+                          .put("min", Duration.between(r.startTime, r.endTime).toMinutes())
+                        if ("heart" in can && k < 10) try {
+                          val h = client.aggregate(
+                            AggregateRequest(setOf(HeartRateRecord.BPM_AVG, HeartRateRecord.BPM_MAX), TimeRangeFilter.between(r.startTime, r.endTime))
+                          )
+                          h[HeartRateRecord.BPM_AVG]?.let { o.put("hr", it) }
+                          h[HeartRateRecord.BPM_MAX]?.let { o.put("hi", it) }
+                        } catch (e: Exception) { }
+                        val d = day(at.toLocalDate())
+                        (d.optJSONArray("ses") ?: JSONArray().also { d.put("ses", it) }).put(o)
+                      }
+                    }
+                    out.put("ok", errs.length() < can.size).put("days", JSONArray(byDay.values.toList())).put("errs", errs)
+                    if (errs.length() >= can.size) out.put("why", errs.optString(0))
                   }
                 } catch (e: Exception) {
                   out.put("ok", false).put("why", e.message ?: e.javaClass.simpleName)
@@ -286,13 +528,17 @@ jobs:
           cat > $J/MainActivity.java <<'G'
           package com.erendira.hq;
 
+          import android.Manifest;
           import android.app.AppOpsManager;
+          import android.app.NotificationManager;
           import android.app.usage.UsageEvents;
           import android.app.usage.UsageStatsManager;
           import android.content.Intent;
           import android.content.pm.ApplicationInfo;
           import android.content.pm.PackageManager;
           import android.content.pm.ResolveInfo;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
           import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
@@ -308,6 +554,7 @@ jobs:
           import android.webkit.WebViewClient;
           import androidx.activity.ComponentActivity;
           import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
           import androidx.webkit.WebViewAssetLoader;
           import java.io.BufferedReader;
           import java.io.InputStreamReader;
@@ -328,14 +575,57 @@ jobs:
             private WebView web;
             private static final String HOST = "appassets.androidplatform.net";
             private ActivityResultLauncher<Set<String>> healthAsk;
+            private ActivityResultLauncher<String> notifyAsk;
+            private ActivityResultLauncher<Intent> filePick;
+            private ValueCallback<Uri[]> fileCallback;
 
             @Override
             protected void onCreate(Bundle saved) {
               super.onCreate(saved);
               healthAsk = registerForActivityResult(Health.contract(), granted ->
                 js("window.__ehqHealth&&window.__ehqHealth(" + (granted != null && !granted.isEmpty()) + ")"));
+              notifyAsk = registerForActivityResult(new ActivityResultContracts.RequestPermission(), ok -> {
+                if (!ok) openNotifySettings(); // Android stops asking after two "no"s, so open Settings instead
+                js("window.__ehqNotify&&window.__ehqNotify(" + ok + ")");
+              });
+              filePick = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), res -> {
+                if (fileCallback != null) {
+                  fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res.getResultCode(), res.getData()));
+                  fileCallback = null;
+                }
+              });
               web = new WebView(this);
               setContentView(web);
+              // Lets file inputs (like a syllabus upload) open the phone's file picker
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                  if (fileCallback != null) fileCallback.onReceiveValue(null);
+                  fileCallback = cb;
+                  Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                  String[] types = params.getAcceptTypes();
+                  java.util.List<String> mimes = new ArrayList<>();
+                  if (types != null) for (String t : types) {
+                    if (t == null || t.trim().isEmpty()) continue;
+                    String m = t.trim();
+                    if (m.equals(".pdf")) m = "application/pdf";
+                    else if (m.equals(".docx")) m = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                    else if (m.equals(".doc")) m = "application/msword";
+                    else if (m.equals(".txt")) m = "text/plain";
+                    else if (m.startsWith(".")) continue;
+                    mimes.add(m);
+                  }
+                  if (!mimes.isEmpty()) pick.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+                  if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  try {
+                    filePick.launch(Intent.createChooser(pick, "Choose a file"));
+                  } catch (Exception e) {
+                    fileCallback.onReceiveValue(null);
+                    fileCallback = null;
+                  }
+                  return true;
+                }
+              });
               WebSettings s = web.getSettings();
               s.setJavaScriptEnabled(true);
               s.setDomStorageEnabled(true);
@@ -373,6 +663,18 @@ jobs:
             public void onBackPressed() {
               if (web.canGoBack()) web.goBack();
               else super.onBackPressed();
+            }
+
+            @Override
+            protected void onResume() {
+              super.onResume();
+              if (web != null) js("window.__ehqNotify&&window.__ehqNotify();window.__ehqHealth&&window.__ehqHealth()");
+            }
+
+            private void openNotifySettings() {
+              try {
+                startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+              } catch (Exception e) { }
             }
 
             private void js(final String code) {
@@ -549,6 +851,36 @@ jobs:
                 }).start();
               }
 
+              // ---- Reminders ----
+              @JavascriptInterface
+              public void setReminders(final String json) {
+                new Thread(() -> Reminders.set(MainActivity.this, json)).start();
+              }
+
+              @JavascriptInterface
+              public String notifyStatus() {
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                boolean ok = nm.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33
+                  || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED);
+                return ok ? "on" : "off";
+              }
+
+              @JavascriptInterface
+              public void askNotify() {
+                runOnUiThread(() -> {
+                  if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notifyAsk.launch(Manifest.permission.POST_NOTIFICATIONS);
+                  } else {
+                    openNotifySettings();
+                  }
+                });
+              }
+
+              @JavascriptInterface
+              public void testNotify(final String title, final String body) {
+                Reminders.show(MainActivity.this, title, body, 1);
+              }
+
               // ---- Steps and activity (Health Connect) ----
               @JavascriptInterface
               public String healthStatus() { return Health.status(MainActivity.this); }
@@ -564,6 +896,21 @@ jobs:
                       startActivity(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("market://details?id=com.google.android.apps.healthdata")));
                     } catch (Exception e) { }
+                  }
+                });
+              }
+
+              // Health Connect's own page for this app, for when Android no longer shows the question
+              @JavascriptInterface
+              public void healthSettings() {
+                runOnUiThread(() -> {
+                  Intent[] tries = {
+                    new Intent("android.health.connect.action.MANAGE_HEALTH_PERMISSIONS").putExtra(Intent.EXTRA_PACKAGE_NAME, getPackageName()),
+                    new Intent("android.health.connect.action.HEALTH_HOME_SETTINGS"),
+                    new Intent("androidx.health.ACTION_HEALTH_CONNECT_SETTINGS")
+                  };
+                  for (Intent i : tries) {
+                    try { startActivity(i); return; } catch (Exception e) { }
                   }
                 });
               }
@@ -588,3 +935,4 @@ jobs:
             --title "Erendira HQ build ${{ github.run_number }}" \
             --notes "Download ErendiraHQ.apk on your Android phone and open it to install or update." \
             --latest
+
