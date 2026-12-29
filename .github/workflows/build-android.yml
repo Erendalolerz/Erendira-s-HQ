@@ -935,5 +935,3 @@ jobs:
             --title "Erendira HQ build ${{ github.run_number }}" \
             --notes "Download ErendiraHQ.apk on your Android phone and open it to install or update." \
             --latest
-
-
